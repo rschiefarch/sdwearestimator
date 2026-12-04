@@ -414,37 +414,43 @@ fn find_mount_points(device: &str) -> Vec<(String, String)> {
 
     // Scan /sys/block/<dev>/ for partition subdirectories
     let sys_path = format!("/sys/block/{}", device);
+    // Holder directories to check for dm-crypt: the whole device, plus each partition
+    // (LUKS normally sits on a partition, e.g. /sys/block/sda/sda1/holders/dm-0).
+    let mut holders_paths: Vec<String> = vec![format!("{}/holders", sys_path)];
     if let Ok(entries) = fs::read_dir(&sys_path) {
         for entry in entries.flatten() {
             let name = entry.file_name().to_string_lossy().to_string();
             // Partition directories start with the device name (e.g. mmcblk0p1, sda1)
             if name.starts_with(device) {
                 candidates.push(format!("/dev/{}", name));
+                holders_paths.push(format!("{}/{}/holders", sys_path, name));
             }
         }
     }
 
     // ── Case 3: LUKS/dm-crypt holder detection ──
     //
-    // Check /sys/block/<dev>/holders/ for device mapper children.
+    // Check the holders/ directories of the device and of each partition for
+    // device mapper children.
     // Each entry is a symlink to a dm-N device that sits on top of this device.
     // We resolve the dm device name via /sys/block/dm-N/dm/name to get the
     // mapper name, then add /dev/mapper/<name> as a candidate.
-    let holders_path = format!("/sys/block/{}/holders", device);
-    if let Ok(entries) = fs::read_dir(&holders_path) {
-        for entry in entries.flatten() {
-            let holder_name = entry.file_name().to_string_lossy().to_string();
+    for holders_path in &holders_paths {
+        if let Ok(entries) = fs::read_dir(holders_path) {
+            for entry in entries.flatten() {
+                let holder_name = entry.file_name().to_string_lossy().to_string();
 
-            // holders/ entries are dm-N device names
-            if holder_name.starts_with("dm-") {
-                // Read the human-readable mapper name from the dm device's sysfs entry
-                // e.g. /sys/block/dm-0/dm/name -> "enc"
-                let dm_name_path = format!("/sys/block/{}/dm/name", holder_name);
-                if let Ok(mapper_name) = fs::read_to_string(&dm_name_path) {
-                    let mapper_name = mapper_name.trim();
-                    if !mapper_name.is_empty() {
-                        // Add /dev/mapper/<name> as a candidate mount device
-                        candidates.push(format!("/dev/mapper/{}", mapper_name));
+                // holders/ entries are dm-N device names
+                if holder_name.starts_with("dm-") {
+                    // Read the human-readable mapper name from the dm device's sysfs entry
+                    // e.g. /sys/block/dm-0/dm/name -> "enc"
+                    let dm_name_path = format!("/sys/block/{}/dm/name", holder_name);
+                    if let Ok(mapper_name) = fs::read_to_string(&dm_name_path) {
+                        let mapper_name = mapper_name.trim();
+                        if !mapper_name.is_empty() {
+                            // Add /dev/mapper/<name> as a candidate mount device
+                            candidates.push(format!("/dev/mapper/{}", mapper_name));
+                        }
                     }
                 }
             }
